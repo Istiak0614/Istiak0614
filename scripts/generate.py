@@ -12,6 +12,7 @@ import json
 import math
 import os
 import random
+import re
 import urllib.request
 from html import escape
 from pathlib import Path
@@ -73,17 +74,67 @@ ICONS = json.loads((ROOT / "scripts" / "icons.json").read_text())
 # --------------------------------------------------------------------------
 # Data
 # --------------------------------------------------------------------------
-def _get(url, token, data=None):
-    req = urllib.request.Request(url, data=data, headers={
-        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-        "User-Agent": "profile-solar-system"})
+def _get(url, token=None, data=None, accept="application/vnd.github+json"):
+    headers = {"Accept": accept, "User-Agent": "profile-solar-system"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read()
 
 
+def fetch_contributions(token):
+    """Daily contribution counts for the last year: GraphQL first, then the public calendar page."""
+    q = """query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{
+          totalContributions weeks{contributionDays{date contributionCount}}}}}}"""
+    try:
+        gql = json.loads(_get("https://api.github.com/graphql", token,
+                              json.dumps({"query": q, "variables": {"u": USERNAME}}).encode()))
+        if gql.get("errors"):
+            raise RuntimeError(gql["errors"])
+        days = [d for w in gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+                for d in w["contributionDays"]]
+        print(f"contributions: {len(days)} days via GraphQL")
+        return days
+    except Exception as e:
+        print("GraphQL contributions failed, trying the public calendar page:", e)
+    try:
+        html = _get(f"https://github.com/users/{USERNAME}/contributions", accept="text/html").decode()
+        tips = {}
+        for m in re.finditer(r'<tool-tip[^>]*\bfor="([^"]+)"[^>]*>([^<]*)</tool-tip>', html):
+            n = re.match(r"\s*(\d+)", m.group(2))
+            tips[m.group(1)] = int(n.group(1)) if n else 0
+        days = []
+        for m in re.finditer(r"<td\b[^>]*>", html):
+            tag = m.group(0)
+            date = re.search(r'data-date="(\d{4}-\d\d-\d\d)"', tag)
+            if not date:
+                continue
+            cid = re.search(r'\bid="([^"]+)"', tag)
+            lvl = re.search(r'data-level="(\d)"', tag)
+            count = tips.get(cid.group(1)) if cid else None
+            if count is None:
+                count = int(lvl.group(1)) if lvl else 0
+            days.append({"date": date.group(1), "contributionCount": count})
+        days.sort(key=lambda x: x["date"])
+        print(f"contributions: {len(days)} days via calendar page")
+        return days or None
+    except Exception as e:
+        print("calendar page failed:", e)
+        return None
+
+
+def search_count(q, token):
+    try:
+        return json.loads(_get(f"https://api.github.com/search/issues?q={q}&per_page=1", token))["total_count"]
+    except Exception as e:
+        print("search failed:", q, e)
+        return None
+
+
 def load_data():
     seed = json.loads((ROOT / "scripts" / "seed.json").read_text())
-    token = os.environ.get("GITHUB_TOKEN")
+    token = os.environ.get("PROFILE_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         print("No GITHUB_TOKEN, using seed.json")
         return seed, None
@@ -103,26 +154,26 @@ def load_data():
     total = sum(lang_bytes.values()) or 1
     langs = {k: round(v * 100 / total, 1) for k, v in sorted(lang_bytes.items(), key=lambda x: -x[1])}
 
-    days = None
-    q = """query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{
-          totalContributions weeks{contributionDays{date contributionCount}}}}}}"""
+    days = fetch_contributions(token)
+    commits = None
     try:
-        gql = json.loads(_get(f"{api}/graphql", token,
-                              json.dumps({"query": q, "variables": {"u": USERNAME}}).encode()))
-        days = [d for w in gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-                for d in w["contributionDays"]]
-    except Exception as e:  # the heatmap falls back to an empty grid
-        print("contributions fetch failed:", e)
+        commits = json.loads(_get(f"{api}/search/commits?q=author:{USERNAME}&per_page=1", token))["total_count"]
+    except Exception as e:
+        print("commit search failed:", e)
+    stats = {"stars": sum(r["stars"] for r in repos), "commits": commits,
+             "prs": search_count(f"author:{USERNAME}+type:pr", token),
+             "issues": search_count(f"author:{USERNAME}+type:issue", token),
+             "repos": user["public_repos"], "followers": user["followers"]}
 
     avatar = None
     try:
-        avatar = base64.b64encode(_get(user["avatar_url"] + "&s=200", token)).decode()
+        avatar = base64.b64encode(_get(user["avatar_url"] + "&s=200")).decode()
     except Exception as e:  # avatar is optional
         print("avatar fetch failed:", e)
 
     return {"name": user["name"] or USERNAME, "location": user["location"] or "",
             "followers": user["followers"], "public_repos": user["public_repos"],
-            "languages": langs, "repos": repos, "contributions": days}, avatar
+            "languages": langs, "repos": repos, "contributions": days, "stats": stats}, avatar
 
 
 # --------------------------------------------------------------------------
@@ -519,6 +570,101 @@ def orbit_log(d):
 
 
 # --------------------------------------------------------------------------
+# 7. Mission stats card (replaces the third-party stats card)
+# --------------------------------------------------------------------------
+def stats_card(d):
+    W, H = 450, 195
+    st = d.get("stats") or {}
+    days = d.get("contributions") or []
+    total = sum(x["contributionCount"] for x in days) if days else None
+
+    def fmt(v):
+        return "—" if v is None else f"{v:,}"
+    rows = [("star", "Total stars", st.get("stars", sum(r["stars"] for r in d["repos"]))),
+            ("commit", "Commits", st.get("commits")),
+            ("pr", "Pull requests", st.get("prs")),
+            ("issue", "Issues", st.get("issues")),
+            ("repo", "Public repos", st.get("repos", d.get("public_repos")))]
+    glyph = {
+        "star": "M12 2l3 6.9 7.5.7-5.7 5 1.7 7.4L12 18l-6.5 4 1.7-7.4-5.7-5 7.5-.7z",
+        "commit": "M12 7a5 5 0 0 1 4.9 4H22v2h-5.1a5 5 0 0 1-9.8 0H2v-2h5.1A5 5 0 0 1 12 7zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+        "pr": "M6 3a3 3 0 0 1 1 5.8v6.4a3 3 0 1 1-2 0V8.8A3 3 0 0 1 6 3zm11 2h-2V2l-4 4 4 4V7h2a1 1 0 0 1 1 1v7.2a3 3 0 1 0 2 0V8a3 3 0 0 0-3-3z",
+        "issue": "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z",
+        "repo": "M5 3h13a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3v2l-2-1.3L11 21v-2H6.5A2.5 2.5 0 0 1 4 16.5V4a1 1 0 0 1 1-1zm1 2v10.5c.2-.1.3-.1.5-.1H17V5H6z",
+    }
+    body = [label(26, 34, "MISSION STATS", GOLD, 10.5)]
+    for i, (g, name, v) in enumerate(rows):
+        y = 62 + i * 26
+        t = 0.2 + i * 0.15
+        body.append(f'<g opacity="0">{fade_in(t, 0.5)}'
+                    f'<animateTransform attributeName="transform" type="translate" from="-12 0" to="0 0" begin="{t:.2f}s" dur="0.5s" fill="freeze"/>'
+                    f'<svg x="26" y="{y - 12}" width="15" height="15" viewBox="0 0 24 24"><path d="{glyph[g]}" fill="{CYAN}"/></svg>'
+                    f'<text x="50" y="{y}" font-family="{SANS}" font-size="13" fill="{MUTED}">{name}</text>'
+                    f'<text x="250" y="{y}" text-anchor="end" font-family="{MONO}" font-size="13.5" font-weight="700" fill="{TEXT}">{fmt(v)}</text></g>')
+    cx, cy, r = 352, 100, 48
+    circ = 2 * math.pi * r
+    body.append(
+        f'<circle cx="{cx}" cy="{cy}" r="{r + 12}" fill="{GOLD}" opacity=".07">'
+        f'<animate attributeName="r" values="{r + 8};{r + 16};{r + 8}" dur="4s" repeatCount="indefinite"/></circle>'
+        f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="#141c36" stroke-width="7"/>'
+        f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{GOLD}" stroke-width="7" stroke-linecap="round" '
+        f'stroke-dasharray="{circ:.1f}" stroke-dashoffset="{circ:.1f}" transform="rotate(-90 {cx} {cy})">'
+        f'<animate attributeName="stroke-dashoffset" from="{circ:.1f}" to="{circ * 0.12:.1f}" dur="1.8s" begin="0.3s" '
+        f'fill="freeze" calcMode="spline" keySplines=".2 .8 .2 1" keyTimes="0;1"/></circle>'
+        f'<g><animateTransform attributeName="transform" type="rotate" from="0 {cx} {cy}" to="360 {cx} {cy}" dur="9s" repeatCount="indefinite"/>'
+        f'<circle cx="{cx + r + 12}" cy="{cy}" r="3" fill="{CYAN}"/></g>'
+        f'<text x="{cx}" y="{cy + 8}" text-anchor="middle" font-family="{SANS}" font-size="24" font-weight="800" fill="{TEXT}" opacity="0">'
+        f'{fmt(total)}{fade_in(0.9)}</text>'
+        f'<text x="{cx}" y="{cy + r + 32}" text-anchor="middle" font-family="{MONO}" font-size="9.5" letter-spacing="1.5" '
+        f'fill="{MUTED}">CONTRIBUTIONS · 1 YEAR</text>')
+    return frame(W, H, "".join(body), 51, 28, "GitHub stats")
+
+
+# --------------------------------------------------------------------------
+# 8. Activity graph (replaces the third-party activity graph)
+# --------------------------------------------------------------------------
+def activity(d):
+    W, H = 900, 270
+    days = (d.get("contributions") or [])[-31:]
+    body = [label(36, 40, "ORBITAL ACTIVITY · LAST 31 DAYS")]
+    gx, gy, gw, gh = 60, 64, 800, 150
+    mx = max([x["contributionCount"] for x in days] + [4])
+    for i in range(5):
+        y = gy + gh - gh * i / 4
+        dash = "" if i == 0 else ' stroke-dasharray="3 5"'
+        body.append(f'<line x1="{gx}" y1="{y:.1f}" x2="{gx + gw}" y2="{y:.1f}" stroke="#1b2444"{dash}/>'
+                    f'<text x="{gx - 10}" y="{y + 4:.1f}" text-anchor="end" font-family="{MONO}" font-size="10" '
+                    f'fill="{MUTED}">{mx * i / 4:.0f}</text>')
+    if not days:
+        body.append(f'<text x="{W / 2}" y="{gy + gh / 2}" text-anchor="middle" font-family="{MONO}" font-size="13" fill="{MUTED}">syncing…</text>')
+        return frame(W, H, "".join(body), 61, 50, "Contribution activity")
+    pts = [(gx + gw * i / (len(days) - 1), gy + gh - gh * x["contributionCount"] / mx) for i, x in enumerate(days)]
+    line = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
+    area = line + f" L{pts[-1][0]:.1f} {gy + gh} L{pts[0][0]:.1f} {gy + gh} Z"
+    length = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1)) + 10
+    body.append(
+        '<defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#3b5bdb" stop-opacity=".55"/><stop offset="1" stop-color="#3b5bdb" stop-opacity="0"/>'
+        '</linearGradient></defs>'
+        f'<path d="{area}" fill="url(#area)" opacity="0">{fade_in(1.4, 1)}</path>'
+        f'<path d="{line}" fill="none" stroke="{CYAN}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" '
+        f'stroke-dasharray="{length:.0f}" stroke-dashoffset="{length:.0f}">'
+        f'<animate attributeName="stroke-dashoffset" from="{length:.0f}" to="0" dur="2.2s" begin="0.2s" fill="freeze"/></path>')
+    top = max(range(len(days)), key=lambda i: days[i]["contributionCount"])
+    for i, ((x, y), day) in enumerate(zip(pts, days)):
+        hot = i == top and day["contributionCount"] > 0
+        t = 0.2 + 2.2 * i / len(days)
+        pulse = '<animate attributeName="r" values="4.5;7;4.5" dur="2s" begin="3s" repeatCount="indefinite"/>' if hot else ""
+        body.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if hot else 3}" fill="{GOLD if hot else BG1}" '
+                    f'stroke="{GOLD}" stroke-width="1.6" opacity="0">{fade_in(t, 0.3)}{pulse}</circle>')
+        if i % 5 == 0 or i == len(days) - 1:
+            dd = dt.date.fromisoformat(day["date"])
+            body.append(f'<text x="{x:.1f}" y="{gy + gh + 20}" text-anchor="middle" font-family="{MONO}" font-size="10" '
+                        f'fill="{MUTED}">{dd.strftime("%b")} {dd.day}</text>')
+    return frame(W, H, "".join(body), 61, 50, "Contribution activity")
+
+
+# --------------------------------------------------------------------------
 def main():
     try:
         d, avatar = load_data()
@@ -532,6 +678,8 @@ def main():
         "tech-stack.svg": tech(d),
         "planets.svg": planets(d),
         "orbit-log.svg": orbit_log(d),
+        "stats.svg": stats_card(d),
+        "activity.svg": activity(d),
     }
     by_name = {r["name"]: r for r in d["repos"]}
     for i, name in enumerate([m for m in MOONS if m in by_name], 1):

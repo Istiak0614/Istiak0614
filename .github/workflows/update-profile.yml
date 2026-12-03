@@ -25,6 +25,7 @@ jobs:
         run: python scripts/generate.py
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROFILE_TOKEN: ${{ secrets.PROFILE_TOKEN }} # optional personal token
           GH_USER: ${{ github.repository_owner }}
 
       - name: Build contribution snake

@@ -42,10 +42,10 @@
 
 <br/><br/>
 
-<img height="170" src="https://github-readme-stats.vercel.app/api?username=Istiak0614&show_icons=true&include_all_commits=true&rank_icon=github&hide_border=true&bg_color=0b1124&title_color=ffc857&icon_color=4cc9f0&text_color=c9d1d9&ring_color=ffc857" alt="GitHub stats" />
+<img height="170" src="assets/stats.svg" alt="GitHub stats" />
 <img height="170" src="https://streak-stats.demolab.com?user=Istiak0614&hide_border=true&background=0B1124&ring=FFC857&fire=FF9F1C&currStreakNum=E6EDF3&sideNums=E6EDF3&currStreakLabel=FFC857&sideLabels=8B96A8&dates=8B96A8&stroke=1D2747" alt="GitHub streak" />
 
-<img src="https://github-readme-activity-graph.vercel.app/graph?username=Istiak0614&bg_color=0b1124&color=8b96a8&line=4cc9f0&point=ffc857&area=true&area_color=3b5bdb&title_color=ffc857&hide_border=true&custom_title=Orbital%20activity" width="100%" alt="Contribution activity graph" />
+<img src="assets/activity.svg" width="100%" alt="Contribution activity over the last 31 days" />
 
 <img src="assets/snake.svg" width="100%" alt="Snake eating my contribution graph" />
 
