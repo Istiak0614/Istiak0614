@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Build the animated 'Solar System' SVGs for the GitHub profile README.
+
+Runs with no third-party packages. With GITHUB_TOKEN set (as in the GitHub
+Action) it pulls live data; otherwise it falls back to scripts/seed.json.
+
+    python scripts/generate.py
+"""
+import base64
+import datetime as dt
+import json
+import math
+import os
+import random
+import urllib.request
+from html import escape
+from pathlib import Path
+
+# --------------------------------------------------------------------------
+# Config: edit these to change what the profile shows
+# --------------------------------------------------------------------------
+USERNAME = os.environ.get("GH_USER", "Istiak0614")
+
+ROLES = [
+    "CSE Student  ·  AI/ML Enthusiast",
+    "Full-Stack Developer  ·  Next.js · TypeScript · Node.js",
+    "Computer Vision  ·  Python · YOLOv8 · OpenCV",
+    "Aspiring Software Engineer  ·  building practical things",
+]
+INITIALS = "IH"  # shown on the sun until the avatar is fetched by the workflow
+FOCUS = "Currently orbiting: computer vision & YOLO detection · deep learning · IoT (ESP32) · full-stack TypeScript"
+
+# Repos shown as "moons" (in this order). Missing ones are skipped.
+MOONS = [
+    "fixmate-client",
+    "fixmate-server",
+    "studiospace-client",
+    "studiospace-server",
+    "fruits-detection-esp32-yolov8",
+    "school-management-system",
+]
+
+TECH_ROWS = [
+    ("LANGUAGES", ["python", "cplusplus", "javascript", "typescript", "html5", "css"]),
+    ("WEB · FULL-STACK", ["nextdotjs", "react", "nodedotjs", "express", "tailwindcss", "shadcnui", "betterauth"]),
+    ("AI · IOT · DATA", ["opencv", "ultralytics", "espressif", "mongodb", "mysql"]),
+    ("TOOLS · CLOUD", ["git", "github", "linux", "vercel", "stripe", "odoo"]),
+]
+TECH_LABELS = {"ultralytics": "YOLOv8", "espressif": "ESP32", "cplusplus": "C++", "html5": "HTML",
+               "nodedotjs": "Node.js", "nextdotjs": "Next.js", "tailwindcss": "Tailwind",
+               "betterauth": "BetterAuth"}
+
+LANG_ICON = {"TypeScript": "typescript", "Python": "python", "JavaScript": "javascript", "HTML": "html5",
+             "CSS": "css", "C++": "cplusplus", "C": "c", "Java": "java", "Shell": "gnubash",
+             "Jupyter Notebook": "jupyter"}
+LANG_COLOR = {"TypeScript": "#3178c6", "Python": "#3776ab", "JavaScript": "#f1e05a", "HTML": "#e34c26",
+              "CSS": "#8a5cf5", "C++": "#f34b7d", "C": "#9aa3ad", "Java": "#b07219", "Shell": "#89e051",
+              "Jupyter Notebook": "#da5b0b"}
+
+# Palette
+BG0, BG1 = "#04060d", "#0a0f1f"
+PANEL, BORDER = "#0b1124", "#1d2747"
+TEXT, MUTED = "#e6edf3", "#8b96a8"
+GOLD, ORANGE, CYAN, VIOLET = "#ffc857", "#ff9f1c", "#4cc9f0", "#9d7cf4"
+SANS = "'Segoe UI', Ubuntu, 'Helvetica Neue', Arial, sans-serif"
+MONO = "'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "assets"
+ICONS = json.loads((ROOT / "scripts" / "icons.json").read_text())
+
+
+# --------------------------------------------------------------------------
+# Data
+# --------------------------------------------------------------------------
+def _get(url, token, data=None):
+    req = urllib.request.Request(url, data=data, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+        "User-Agent": "profile-solar-system"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+def load_data():
+    seed = json.loads((ROOT / "scripts" / "seed.json").read_text())
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("No GITHUB_TOKEN, using seed.json")
+        return seed, None
+    api = "https://api.github.com"
+    user = json.loads(_get(f"{api}/users/{USERNAME}", token))
+    raw = json.loads(_get(f"{api}/users/{USERNAME}/repos?per_page=100&sort=pushed", token))
+    repos, lang_bytes = [], {}
+    for r in raw:
+        if r["fork"]:
+            continue
+        repos.append({"name": r["name"], "description": r["description"] or "", "language": r["language"],
+                      "stars": r["stargazers_count"], "forks": r["forks_count"], "pushed_at": r["pushed_at"]})
+        if r["name"] == USERNAME:
+            continue
+        for lang, n in json.loads(_get(r["languages_url"], token)).items():
+            lang_bytes[lang] = lang_bytes.get(lang, 0) + n
+    total = sum(lang_bytes.values()) or 1
+    langs = {k: round(v * 100 / total, 1) for k, v in sorted(lang_bytes.items(), key=lambda x: -x[1])}
+
+    days = None
+    q = """query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{
+          totalContributions weeks{contributionDays{date contributionCount}}}}}}"""
+    try:
+        gql = json.loads(_get(f"{api}/graphql", token,
+                              json.dumps({"query": q, "variables": {"u": USERNAME}}).encode()))
+        days = [d for w in gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+                for d in w["contributionDays"]]
+    except Exception as e:  # the heatmap falls back to an empty grid
+        print("contributions fetch failed:", e)
+
+    avatar = None
+    try:
+        avatar = base64.b64encode(_get(user["avatar_url"] + "&s=200", token)).decode()
+    except Exception as e:  # avatar is optional
+        print("avatar fetch failed:", e)
+
+    return {"name": user["name"] or USERNAME, "location": user["location"] or "",
+            "followers": user["followers"], "public_repos": user["public_repos"],
+            "languages": langs, "repos": repos, "contributions": days}, avatar
+
+
+# --------------------------------------------------------------------------
+# SVG helpers
+# --------------------------------------------------------------------------
+def icon_color(slug):
+    h = ICONS[slug]["hex"]
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lum < 0.22:
+        return TEXT
+    if lum < 0.36:  # lift dark brand colours so they read on the night sky
+        r, g, b = (c + (1 - c) * 0.45 for c in (r, g, b))
+        return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+    return "#" + h
+
+
+def icon(slug, x, y, size, color=None):
+    if slug not in ICONS:
+        return f'<circle cx="{x + size / 2}" cy="{y + size / 2}" r="{size / 2.6}" fill="{color or MUTED}"/>'
+    return (f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 24 24">'
+            f'<path d="{ICONS[slug]["path"]}" fill="{color or icon_color(slug)}"/></svg>')
+
+
+def stars(w, h, n, seed):
+    rnd = random.Random(seed)
+    out = []
+    for _ in range(n):
+        x, y = rnd.uniform(0, w), rnd.uniform(0, h)
+        r = rnd.choice([0.5, 0.6, 0.8, 1.0, 1.3])
+        dur = rnd.uniform(2.5, 6.5)
+        lo = rnd.uniform(0.15, 0.45)
+        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="#fff" opacity="{lo:.2f}">'
+                   f'<animate attributeName="opacity" values="{lo:.2f};1;{lo:.2f}" dur="{dur:.1f}s" '
+                   f'begin="{rnd.uniform(0, 4):.1f}s" repeatCount="indefinite"/></circle>')
+    return "".join(out)
+
+
+def frame(w, h, body, seed, n_stars=60, title=""):
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{escape(title)}">
+<title>{escape(title)}</title>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{BG1}"/><stop offset="1" stop-color="{BG0}"/></linearGradient>
+  <radialGradient id="neb" cx=".8" cy=".1" r=".7"><stop offset="0" stop-color="{VIOLET}" stop-opacity=".16"/><stop offset="1" stop-color="{VIOLET}" stop-opacity="0"/></radialGradient>
+  <radialGradient id="neb2" cx=".1" cy=".95" r=".6"><stop offset="0" stop-color="{CYAN}" stop-opacity=".10"/><stop offset="1" stop-color="{CYAN}" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="{w}" height="{h}" rx="14" fill="url(#bg)"/>
+<rect width="{w}" height="{h}" rx="14" fill="url(#neb)"/>
+<rect width="{w}" height="{h}" rx="14" fill="url(#neb2)"/>
+{stars(w, h, n_stars, seed)}
+{body}
+<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="14" fill="none" stroke="{BORDER}"/>
+</svg>'''
+
+
+def label(x, y, text, color=GOLD, size=11, anchor="start"):
+    return (f'<text x="{x}" y="{y}" font-family="{MONO}" font-size="{size}" letter-spacing="2.5" '
+            f'fill="{color}" text-anchor="{anchor}" font-weight="700">{escape(text)}</text>')
+
+
+def wrap(text, max_chars, max_lines):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > max_chars:
+            lines.append(cur)
+            cur = w
+            if len(lines) == max_lines:
+                break
+        else:
+            cur = f"{cur} {w}".strip()
+    else:
+        if cur:
+            lines.append(cur)
+        return lines
+    lines[-1] = lines[-1].rstrip(".,;") + "…"
+    return lines[:max_lines]
+
+
+def fade_in(delay, dur=0.8):
+    return (f'<animate attributeName="opacity" from="0" to="1" begin="{delay:.2f}s" dur="{dur}s" fill="freeze"/>')
+
+
+def sun_core(cx, cy, r, avatar, initials):
+    """The sun: glow, rotating corona and either the avatar or initials."""
+    if avatar:
+        face = (f'<clipPath id="sunclip"><circle cx="{cx}" cy="{cy}" r="{r}"/></clipPath>'
+                f'<image href="data:image/png;base64,{avatar}" x="{cx - r}" y="{cy - r}" width="{2 * r}" '
+                f'height="{2 * r}" clip-path="url(#sunclip)" preserveAspectRatio="xMidYMid slice"/>')
+    else:
+        face = (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="url(#sunfill)"/>'
+                f'<text x="{cx}" y="{cy + r * 0.28}" text-anchor="middle" font-family="{SANS}" '
+                f'font-size="{r * 0.8:.0f}" font-weight="800" fill="#3a1d00">{initials}</text>')
+    return f'''
+<defs>
+  <radialGradient id="sunglow"><stop offset="0" stop-color="{GOLD}" stop-opacity=".55"/><stop offset=".5" stop-color="{ORANGE}" stop-opacity=".15"/><stop offset="1" stop-color="{ORANGE}" stop-opacity="0"/></radialGradient>
+  <radialGradient id="sunfill" cx=".4" cy=".35"><stop offset="0" stop-color="#fff2c4"/><stop offset=".55" stop-color="{GOLD}"/><stop offset="1" stop-color="{ORANGE}"/></radialGradient>
+</defs>
+<circle cx="{cx}" cy="{cy}" r="{r * 2.4}" fill="url(#sunglow)">
+  <animate attributeName="r" values="{r * 2.2};{r * 2.7};{r * 2.2}" dur="5s" repeatCount="indefinite"/>
+</circle>
+<g>
+  <animateTransform attributeName="transform" type="rotate" from="0 {cx} {cy}" to="360 {cx} {cy}" dur="24s" repeatCount="indefinite"/>
+  <circle cx="{cx}" cy="{cy}" r="{r + 9}" fill="none" stroke="{GOLD}" stroke-width="1.6" stroke-dasharray="3 7" opacity=".8"/>
+</g>
+<g>
+  <animateTransform attributeName="transform" type="rotate" from="360 {cx} {cy}" to="0 {cx} {cy}" dur="40s" repeatCount="indefinite"/>
+  <circle cx="{cx}" cy="{cy}" r="{r + 16}" fill="none" stroke="{ORANGE}" stroke-width="1" stroke-dasharray="1 10" opacity=".7"/>
+</g>
+<circle cx="{cx}" cy="{cy}" r="{r + 3}" fill="{GOLD}"/>
+{face}'''
+
+
+# --------------------------------------------------------------------------
+# 1. Hero: animated solar system
+# --------------------------------------------------------------------------
+def hero(d, avatar):
+    W, H = 900, 400
+    cx, cy, tilt = W / 2, 200, 0.44
+    langs = list(d["languages"].items())[:6]
+    body = [label(28, 36, f"SOLAR SYSTEM · @{USERNAME.upper()}", MUTED, 11)]
+
+    radii = [150, 194, 238, 282, 326, 370][:len(langs)]
+    for i, ((lang, pct), r) in enumerate(zip(langs, radii)):
+        phase = (i * 137) % 360
+        dur = 22 + i * 9
+        size = 12 + 16 * math.sqrt(pct / 100)
+        col = LANG_COLOR.get(lang, CYAN)
+        slug = LANG_ICON.get(lang)
+        planet = (f'<circle r="{size + 6}" fill="{col}" opacity=".18"/>'
+                  f'<circle r="{size}" fill="{BG1}" stroke="{col}" stroke-width="2"/>'
+                  + (icon(slug, -size * 0.6, -size * 0.6, size * 1.2, col if slug != "javascript" else None) if slug else "")
+                  + f'<text y="{size + 16}" text-anchor="middle" font-family="{MONO}" font-size="11" fill="{TEXT}">'
+                    f'{escape(lang)} <tspan fill="{MUTED}">{pct:g}%</tspan></text>')
+        body.append(f'''
+<g transform="translate({cx} {cy}) scale(1 {tilt})">
+  <circle r="{r}" fill="none" stroke="#2a3760" stroke-width="1" stroke-dasharray="2 5" vector-effect="non-scaling-stroke"/>
+  <g><animateTransform attributeName="transform" type="rotate" from="{phase}" to="{phase + 360}" dur="{dur}s" repeatCount="indefinite"/>
+    <g transform="translate({r} 0)">
+      <g><animateTransform attributeName="transform" type="rotate" from="{-phase}" to="{-phase - 360}" dur="{dur}s" repeatCount="indefinite"/>
+        <g transform="scale(1 {1 / tilt:.4f})">{planet}</g>
+      </g>
+    </g>
+  </g>
+</g>''')
+
+    # moons: most recently pushed repos, on their own faint orbits
+    recent = [r for r in d["repos"] if r["name"] != USERNAME][:3]
+    for j, repo in enumerate(recent):
+        r = [172, 260, 345][j]
+        phase = 40 + j * 120
+        dur = 70 + j * 25
+        moon = (f'<circle r="5" fill="#cfd8e6"/><circle r="5" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="4"/>'
+                f'<line x1="6" y1="0" x2="20" y2="0" stroke="{MUTED}" stroke-width=".8"/>'
+                f'<text x="24" y="4" font-family="{MONO}" font-size="10.5" fill="{MUTED}">{escape(repo["name"])}</text>')
+        body.append(f'''
+<g transform="translate({cx} {cy}) scale(1 {tilt})">
+  <g><animateTransform attributeName="transform" type="rotate" from="{phase}" to="{phase - 360}" dur="{dur}s" repeatCount="indefinite"/>
+    <g transform="translate({r} 0)">
+      <g><animateTransform attributeName="transform" type="rotate" from="{-phase}" to="{-phase + 360}" dur="{dur}s" repeatCount="indefinite"/>
+        <g transform="scale(1 {1 / tilt:.4f})">{moon}</g>
+      </g>
+    </g>
+  </g>
+</g>''')
+
+    initials = INITIALS
+    body.append(sun_core(cx, cy, 38, avatar, initials))
+
+    # comets = recent pushes
+    comets = []
+    for k, (y0, delay) in enumerate([(40, 1), (120, 6), (10, 11)]):
+        comets.append(f'''
+<g opacity="0">
+  <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.05;.22;.3;1" dur="15s" begin="{delay}s" repeatCount="indefinite"/>
+  <animateTransform attributeName="transform" type="translate" values="-160 {y0};{W + 60} {y0 + 210};{W + 60} {y0 + 210}" keyTimes="0;.3;1" dur="15s" begin="{delay}s" repeatCount="indefinite"/>
+  <line x1="0" y1="0" x2="-120" y2="-23" stroke="url(#comet)" stroke-width="2" stroke-linecap="round"/>
+  <circle r="2.6" fill="#fff"/>
+</g>''')
+    body.insert(0, f'<defs><linearGradient id="comet" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff"/>'
+                   f'<stop offset="1" stop-color="{CYAN}" stop-opacity="0"/></linearGradient></defs>' + "".join(comets))
+
+    body.append(f'<text x="28" y="{H - 20}" font-family="{MONO}" font-size="10.5" fill="#56627a">github.com/{USERNAME}</text>')
+    body.append(f'<text x="{W - 28}" y="{H - 20}" text-anchor="end" font-family="{MONO}" font-size="10.5" fill="#56627a">'
+                f'sun = me · planets = languages · moons = repos · comets = recent pushes</text>')
+    return frame(W, H, "".join(body), 7, 110, f"Solar system of {USERNAME}")
+
+
+# --------------------------------------------------------------------------
+# 2. About card ("The Sun") with typing roles
+# --------------------------------------------------------------------------
+def about(d, avatar):
+    W, H = 900, 250
+    body = [label(36, 46, "THE SUN · ABOUT ME")]
+    body.append(f'<text x="36" y="90" font-family="{SANS}" font-size="32" font-weight="800" fill="{TEXT}">{escape(d["name"])}'
+                f'{fade_in(0.1)}</text>')
+
+    # typing lines: each role gets a 4.5s slot in a looping cycle
+    slot, n = 4.5, len(ROLES)
+    cycle = slot * n
+    for i, role in enumerate(ROLES):
+        w = len(role) * 8.45 + 4
+        t_in, t_hold, t_out = 1.6 / cycle, 3.6 / cycle, 4.2 / cycle
+        kt = f"0;{t_in:.4f};{t_hold:.4f};{t_out:.4f};1"
+        body.append(f'''
+<clipPath id="type{i}"><rect x="36" y="104" height="30" width="0">
+  <animate attributeName="width" values="0;{w:.0f};{w:.0f};0;0" keyTimes="{kt}" dur="{cycle}s" begin="{i * slot}s" repeatCount="indefinite"/>
+</rect></clipPath>
+<text x="36" y="125" font-family="{MONO}" font-size="14" fill="{CYAN}" clip-path="url(#type{i})">{escape(role)}</text>
+<rect x="36" y="110" width="8" height="19" fill="{GOLD}" opacity="0">
+  <animate attributeName="x" values="36;{36 + w:.0f};{36 + w:.0f};36;36" keyTimes="{kt}" dur="{cycle}s" begin="{i * slot}s" repeatCount="indefinite"/>
+  <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.001;{t_out:.4f};{t_out + .001:.4f};1" dur="{cycle}s" begin="{i * slot}s" repeatCount="indefinite"/>
+</rect>''')
+
+    pin = ("M12 2C8.1 2 5 5.1 5 9c0 5.2 7 13 7 13s7-7.8 7-13c0-3.9-3.1-7-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z")
+    body.append(f'<svg x="36" y="148" width="15" height="15" viewBox="0 0 24 24"><path d="{pin}" fill="{ORANGE}"/></svg>')
+    body.append(f'<text x="58" y="160" font-family="{MONO}" font-size="12.5" fill="{MUTED}">{escape(d["location"])}  ·  '
+                f'{d["followers"]} follower{"s" if d["followers"] != 1 else ""}  ·  {d["public_repos"]} repositories</text>')
+    lines = wrap(FOCUS, 82, 2)
+    for k, ln in enumerate(lines):
+        body.append(f'<text x="36" y="{192 + k * 20}" font-family="{SANS}" font-size="13.5" fill="{TEXT}" opacity="0">'
+                    f'{escape(ln)}{fade_in(0.6 + k * 0.3)}</text>')
+
+    initials = INITIALS
+    body.append(sun_core(W - 130, H / 2, 62, avatar, initials).replace('id="sun', 'id="asun').replace("#sun", "#asun"))
+    return frame(W, H, "".join(body), 11, 55, f"About {d['name']}")
+
+
+# --------------------------------------------------------------------------
+# 3. Tech stack: icons as little planets with orbiting moons
+# --------------------------------------------------------------------------
+def tech(d):
+    W = 900
+    row_h, top = 104, 64
+    H = top + row_h * len(TECH_ROWS) + 12
+    body = [label(36, 40, "STAR MAP · TECH STACK")]
+    k = 0
+    for ri, (name, slugs) in enumerate(TECH_ROWS):
+        y = top + ri * row_h + 38
+        body.append(label(36, y + 4, name, MUTED, 10))
+        x0, x1 = 228, W - 72
+        step = (x1 - x0) / max(len(slugs) - 1, 1) if len(slugs) > 1 else 0
+        step = min(step, 112)
+        # orbit line + travelling light pulse
+        body.append(f'<line x1="{x0 - 30}" y1="{y}" x2="{x1 + 20}" y2="{y}" stroke="#223057" stroke-dasharray="2 6"/>')
+        body.append(f'<circle cy="{y}" r="2.2" fill="{CYAN}"><animate attributeName="cx" values="{x0 - 30};{x1 + 20}" '
+                    f'dur="{6 + ri}s" begin="{ri * 0.7}s" repeatCount="indefinite"/>'
+                    f'<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.9;1" dur="{6 + ri}s" begin="{ri * 0.7}s" repeatCount="indefinite"/></circle>')
+        for j, slug in enumerate(slugs):
+            x = x0 + j * step
+            col = icon_color(slug)
+            name_txt = TECH_LABELS.get(slug, ICONS.get(slug, {}).get("title", slug))
+            bob = 3 + (k % 3)
+            dur_m = 4 + (k % 4) * 1.3
+            body.append(f'''
+<g opacity="0">{fade_in(0.15 + k * 0.06, 0.6)}
+ <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -{bob};0 0" dur="{3.2 + (k % 5) * 0.4:.1f}s" begin="{(k % 7) * 0.3:.1f}s" repeatCount="indefinite"/>
+  <circle cx="{x}" cy="{y}" r="27" fill="{col}" opacity=".10">
+    <animate attributeName="opacity" values=".06;.22;.06" dur="{3 + (k % 4)}s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="{x}" cy="{y}" r="22" fill="{PANEL}" stroke="{col}" stroke-opacity=".55" stroke-width="1.4"/>
+  {icon(slug, x - 12, y - 12, 24)}
+  <g><animateTransform attributeName="transform" type="rotate" from="{k * 47} {x} {y}" to="{k * 47 + 360} {x} {y}" dur="{dur_m:.1f}s" repeatCount="indefinite"/>
+    <circle cx="{x + 28}" cy="{y}" r="2.4" fill="{col}"/>
+  </g>
+  <text x="{x}" y="{y + 42}" text-anchor="middle" font-family="{MONO}" font-size="10.5" fill="{MUTED}">{escape(name_txt)}</text>
+ </g>
+</g>''')
+            k += 1
+    return frame(W, H, "".join(body), 23, 70, "Tech stack")
+
+
+# --------------------------------------------------------------------------
+# 4. Moon (repo) cards
+# --------------------------------------------------------------------------
+def moon_card(repo, idx):
+    W, H = 440, 150
+    lang = repo["language"] or "—"
+    col = LANG_COLOR.get(lang, MUTED)
+    body = [label(24, 32, f"MOON {idx:02d}", GOLD, 10)]
+    # little orbiting moon glyph
+    body.append(f'''<circle cx="{W - 34}" cy="28" r="7" fill="#3b5bdb" opacity=".9"/>
+<circle cx="{W - 34}" cy="28" r="12" fill="none" stroke="#3b5bdb" stroke-opacity=".35"/>
+<g><animateTransform attributeName="transform" type="rotate" from="0 {W - 34} 28" to="360 {W - 34} 28" dur="6s" repeatCount="indefinite"/>
+<circle cx="{W - 22}" cy="28" r="2.4" fill="{TEXT}"/></g>''')
+    body.append(f'<text x="24" y="60" font-family="{MONO}" font-size="16" font-weight="700" fill="{TEXT}">{escape(repo["name"])}</text>')
+    desc = repo["description"] or "No description yet."
+    for k, ln in enumerate(wrap(desc, 58, 2)):
+        body.append(f'<text x="24" y="{84 + k * 18}" font-family="{SANS}" font-size="12.5" fill="{MUTED}">{escape(ln)}</text>')
+    star = "M12 2l3 6.9 7.5.7-5.7 5 1.7 7.4L12 18l-6.5 4 1.7-7.4-5.7-5 7.5-.7z"
+    fork = ("M6 3a3 3 0 0 0-1 5.8v6.4a3 3 0 1 0 2 0V13h7a3 3 0 0 0 3-3V8.8a3 3 0 1 0-2 0V10a1 1 0 0 1-1 1H7V8.8A3 3 0 0 0 6 3z")
+    body.append(f'<svg x="24" y="122" width="13" height="13" viewBox="0 0 24 24"><path d="{star}" fill="{MUTED}"/></svg>'
+                f'<text x="42" y="133" font-family="{MONO}" font-size="12" fill="{MUTED}">{repo["stars"]}</text>'
+                f'<svg x="72" y="122" width="13" height="13" viewBox="0 0 24 24"><path d="{fork}" fill="{MUTED}"/></svg>'
+                f'<text x="90" y="133" font-family="{MONO}" font-size="12" fill="{MUTED}">{repo["forks"]}</text>')
+    slug = LANG_ICON.get(lang)
+    body.append((icon(slug, 120, 121, 14) if slug else f'<circle cx="127" cy="128" r="5" fill="{col}"/>')
+                + f'<text x="141" y="133" font-family="{MONO}" font-size="12" fill="{TEXT}">{escape(lang)}</text>')
+    body.append(f'<rect x="24" y="{H - 6}" width="0" height="2" fill="{col}" rx="1">'
+                f'<animate attributeName="width" from="0" to="{W - 48}" dur="1.4s" begin="{0.2 + idx * 0.1:.1f}s" fill="freeze"/></rect>')
+    return frame(W, H, "".join(body), 100 + idx, 22, repo["name"])
+
+
+# --------------------------------------------------------------------------
+# 5. Planets: language bars
+# --------------------------------------------------------------------------
+def planets(d):
+    langs = list(d["languages"].items())[:6]
+    W, row = 900, 34
+    H = 70 + row * len(langs) + 10
+    body = [label(36, 40, "PLANETS · LANGUAGES BY CODE SIZE")]
+    top = max(p for _, p in langs) or 1
+    bx, bw = 220, 560
+    for i, (lang, pct) in enumerate(langs):
+        y = 70 + i * row
+        col = LANG_COLOR.get(lang, CYAN)
+        slug = LANG_ICON.get(lang)
+        body.append(icon(slug, 36, y - 1, 18) if slug else f'<circle cx="45" cy="{y + 8}" r="7" fill="{col}"/>')
+        body.append(f'<text x="64" y="{y + 13}" font-family="{MONO}" font-size="13" font-weight="700" fill="{TEXT}">{escape(lang)}</text>')
+        body.append(f'<rect x="{bx}" y="{y + 2}" width="{bw}" height="12" rx="6" fill="#141c36"/>')
+        w = max(bw * pct / 100, 8)
+        body.append(f'<rect x="{bx}" y="{y + 2}" width="0" height="12" rx="6" fill="{col}">'
+                    f'<animate attributeName="width" from="0" to="{w:.1f}" dur="1.6s" begin="{0.2 + i * 0.15:.2f}s" fill="freeze" '
+                    f'calcMode="spline" keySplines=".2 .8 .2 1" keyTimes="0;1"/></rect>')
+        body.append(f'<circle cy="{y + 8}" r="3" fill="#fff" opacity=".9"><animate attributeName="cx" from="{bx}" to="{bx + w - 6:.1f}" '
+                    f'dur="1.6s" begin="{0.2 + i * 0.15:.2f}s" fill="freeze" calcMode="spline" keySplines=".2 .8 .2 1" keyTimes="0;1"/></circle>')
+        body.append(f'<text x="{W - 36}" y="{y + 13}" text-anchor="end" font-family="{MONO}" font-size="12.5" fill="{MUTED}" opacity="0">'
+                    f'{pct:g}%{fade_in(1.2 + i * 0.15)}</text>')
+    return frame(W, H, "".join(body), 31, 45, "Languages")
+
+
+# --------------------------------------------------------------------------
+# 6. Orbit log: contribution heatmap + streaks
+# --------------------------------------------------------------------------
+def orbit_log(d):
+    W, H = 900, 230
+    days = d.get("contributions")
+    body = [label(36, 40, "ORBIT LOG · LAST 26 WEEKS")]
+    cell, gap, gx, gy = 13, 4, 36, 62
+    if days:
+        days = days[-26 * 7:]
+        # pad so the first column starts on Sunday
+        first = dt.date.fromisoformat(days[0]["date"])
+        pad = (first.weekday() + 1) % 7
+        cells = [None] * pad + days
+        mx = max(x["contributionCount"] for x in days) or 1
+        for i, c in enumerate(cells):
+            col_i, row_i = divmod(i, 7)
+            if col_i >= 27:
+                break
+            x, y = gx + col_i * (cell + gap), gy + row_i * (cell + gap)
+            if c is None:
+                continue
+            n = c["contributionCount"]
+            lvl = 0 if n == 0 else min(4, 1 + int(3 * n / mx))
+            fill = ["#141c36", "#25357a", "#3b5bdb", "#748ffc", GOLD][lvl]
+            tw = (f'<animate attributeName="opacity" values="1;.45;1" dur="{2 + (i % 5) * .6:.1f}s" '
+                  f'begin="{2 + (i % 9) * .4:.1f}s" repeatCount="indefinite"/>' if lvl == 4 else "")
+            body.append(f'<rect x="{x}" y="{y}" width="{cell}" height="{cell}" rx="3" fill="{fill}" opacity="0">'
+                        f'{fade_in(col_i * 0.05, 0.4)}{tw}</rect>')
+        counts = [x["contributionCount"] for x in d["contributions"]]
+        cur = 0
+        for n in reversed(counts[:-1] if counts and counts[-1] == 0 else counts):
+            if n == 0:
+                break
+            cur += 1
+        longest = run = 0
+        for n in counts:
+            run = run + 1 if n else 0
+            longest = max(longest, run)
+        year = str(dt.date.today().year)
+        total_year = sum(x["contributionCount"] for x in d["contributions"] if x["date"].startswith(year))
+        stats = [("DAYS IN ORBIT · CURRENT STREAK", f"{cur} day{'s' if cur != 1 else ''}"),
+                 ("LONGEST ORBIT · BEST STREAK", f"{longest} day{'s' if longest != 1 else ''}"),
+                 (f"REVOLUTIONS · CONTRIBUTIONS {year}", f"{total_year}")]
+    else:
+        for i in range(26 * 7):
+            col_i, row_i = divmod(i, 7)
+            body.append(f'<rect x="{gx + col_i * (cell + gap)}" y="{gy + row_i * (cell + gap)}" width="{cell}" height="{cell}" '
+                        f'rx="3" fill="#141c36" opacity="0">{fade_in(col_i * 0.05, 0.4)}</rect>')
+        stats = [("DAYS IN ORBIT · CURRENT STREAK", "—"), ("LONGEST ORBIT · BEST STREAK", "—"),
+                 ("REVOLUTIONS · THIS YEAR", "syncing…")]
+    sx = 560
+    for i, (k, v) in enumerate(stats):
+        y = 74 + i * 52
+        body.append(f'<text x="{sx}" y="{y}" font-family="{MONO}" font-size="10" letter-spacing="1.5" fill="{MUTED}">{escape(k)}</text>')
+        body.append(f'<text x="{sx}" y="{y + 26}" font-family="{SANS}" font-size="24" font-weight="800" fill="{TEXT}" opacity="0">'
+                    f'{escape(v)}{fade_in(0.8 + i * 0.25)}</text>')
+    legend_y = gy + 7 * (cell + gap) + 14
+    body.append(f'<text x="{gx}" y="{legend_y + 10}" font-family="{MONO}" font-size="10" fill="{MUTED}">less</text>')
+    for i, c in enumerate(["#141c36", "#25357a", "#3b5bdb", "#748ffc", GOLD]):
+        body.append(f'<rect x="{gx + 34 + i * 16}" y="{legend_y}" width="12" height="12" rx="3" fill="{c}"/>')
+    body.append(f'<text x="{gx + 34 + 5 * 16 + 4}" y="{legend_y + 10}" font-family="{MONO}" font-size="10" fill="{MUTED}">more</text>')
+    return frame(W, H, "".join(body), 41, 40, "Contribution orbit log")
+
+
+# --------------------------------------------------------------------------
+def main():
+    try:
+        d, avatar = load_data()
+    except Exception as e:  # keep the README working even if the API hiccups
+        print("API failed, using seed.json:", e)
+        d, avatar = json.loads((ROOT / "scripts" / "seed.json").read_text()), None
+    ASSETS.mkdir(exist_ok=True)
+    out = {
+        "solar-system.svg": hero(d, avatar),
+        "about.svg": about(d, avatar),
+        "tech-stack.svg": tech(d),
+        "planets.svg": planets(d),
+        "orbit-log.svg": orbit_log(d),
+    }
+    by_name = {r["name"]: r for r in d["repos"]}
+    for i, name in enumerate([m for m in MOONS if m in by_name], 1):
+        out[f"moon-{i}.svg"] = moon_card(by_name[name], i)
+    for name, svg in out.items():
+        (ASSETS / name).write_text(svg, encoding="utf-8")
+        print("wrote", name)
+
+
+if __name__ == "__main__":
+    main()

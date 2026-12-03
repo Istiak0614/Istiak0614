@@ -1,0 +1,19 @@
+{
+  "_note": "Fallback data used only when the GitHub API can't be reached. The workflow overwrites the SVGs with live data.",
+  "name": "Md. Istiak Hossain Ifti",
+  "location": "Dhaka, Bangladesh",
+  "followers": 1,
+  "public_repos": 16,
+  "languages": {"TypeScript": 89, "Python": 6, "CSS": 2, "JavaScript": 1, "HTML": 1},
+  "repos": [
+    {"name": "ricoverse", "description": "", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-12-02T18:43:27Z"},
+    {"name": "fixmate-client", "description": "FixMate frontend: a repair marketplace where users book verified technicians, track jobs and pay with Stripe. Next.js 16, Tailwind v4, shadcn/ui, BetterAuth.", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-11-28T15:37:52Z"},
+    {"name": "fixmate-server", "description": "FixMate REST API: Express + TypeScript with JWT role auth, a job-status pipeline, Stripe Checkout and subscriptions, reviews and MongoDB Atlas.", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-11-28T15:34:33Z"},
+    {"name": "portfolio", "description": "Personal portfolio site built as a single Next.js app.", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-11-24T15:52:44Z"},
+    {"name": "studiospace-client", "description": "Peer-to-peer marketplace for booking creative studios by the hour, with live availability, double-booking prevention, a host dashboard and PDF invoices.", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-11-12T17:05:49Z"},
+    {"name": "studiospace-server", "description": "REST API for StudioSpace: booking lifecycle, double-booking prevention, JWT + BetterAuth, reviews, wishlist and dashboard stats. Express 5 + MongoDB.", "language": "TypeScript", "stars": 0, "forks": 0, "pushed_at": "2026-11-12T16:20:45Z"},
+    {"name": "fruits-detection-esp32-yolov8", "description": "Real-time IoT fruit detection: an ESP32-CAM streams frames over Wi-Fi to a YOLOv8 + OpenCV pipeline that labels each detection with a confidence score.", "language": "Python", "stars": 0, "forks": 0, "pushed_at": "2026-09-02T17:02:24Z"},
+    {"name": "school-management-system", "description": "Odoo 18 module for schools: students, staff, attendance, exams, fees, library, notices, role-based portals and PDF/Excel reports.", "language": "Python", "stars": 0, "forks": 0, "pushed_at": "2026-09-02T15:58:48Z"}
+  ],
+  "contributions": null
+}
