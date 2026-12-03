@@ -23,12 +23,12 @@
 <br/><br/>
 
 <!-- ───────────── Moons (projects) ───────────── -->
-<a href="https://github.com/Istiak0614/fixmate-client"><img src="assets/moon-1.svg" width="49%" alt="fixmate-client" /></a>
-<a href="https://github.com/Istiak0614/fixmate-server"><img src="assets/moon-2.svg" width="49%" alt="fixmate-server" /></a>
-<a href="https://github.com/Istiak0614/studiospace-client"><img src="assets/moon-3.svg" width="49%" alt="studiospace-client" /></a>
-<a href="https://github.com/Istiak0614/studiospace-server"><img src="assets/moon-4.svg" width="49%" alt="studiospace-server" /></a>
-<a href="https://github.com/Istiak0614/fruits-detection-esp32-yolov8"><img src="assets/moon-5.svg" width="49%" alt="fruits-detection-esp32-yolov8" /></a>
-<a href="https://github.com/Istiak0614/school-management-system"><img src="assets/moon-6.svg" width="49%" alt="school-management-system" /></a>
+<a href="https://github.com/Istiak0614/fixmate-client" title="Open fixmate-client on GitHub"><img src="assets/moon-1.svg" width="49%" alt="fixmate-client" /></a>
+<a href="https://github.com/Istiak0614/fixmate-server" title="Open fixmate-server on GitHub"><img src="assets/moon-2.svg" width="49%" alt="fixmate-server" /></a>
+<a href="https://github.com/Istiak0614/studiospace-client" title="Open studiospace-client on GitHub"><img src="assets/moon-3.svg" width="49%" alt="studiospace-client" /></a>
+<a href="https://github.com/Istiak0614/studiospace-server" title="Open studiospace-server on GitHub"><img src="assets/moon-4.svg" width="49%" alt="studiospace-server" /></a>
+<a href="https://github.com/Istiak0614/fruits-detection-esp32-yolov8" title="Open fruits-detection-esp32-yolov8 on GitHub"><img src="assets/moon-5.svg" width="49%" alt="fruits-detection-esp32-yolov8" /></a>
+<a href="https://github.com/Istiak0614/school-management-system" title="Open school-management-system on GitHub"><img src="assets/moon-6.svg" width="49%" alt="school-management-system" /></a>
 
 <br/><br/>
 

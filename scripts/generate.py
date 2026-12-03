@@ -132,6 +132,37 @@ def search_count(q, token):
         return None
 
 
+def get_avatar():
+    """Profile photo as a data URI. A file at assets/avatar.(png|jpg|jpeg|webp) wins over GitHub's avatar."""
+    for ext in ("png", "jpg", "jpeg", "webp"):
+        f = ASSETS / f"avatar.{ext}"
+        if f.exists():
+            raw = f.read_bytes()
+            print("avatar: using", f.name)
+            break
+    else:
+        raw = None
+        for url in (f"https://avatars.githubusercontent.com/{USERNAME}?s=200",
+                    f"https://github.com/{USERNAME}.png?size=200"):
+            try:
+                raw = _get(url, accept="image/*")
+                print("avatar: fetched", url, len(raw), "bytes")
+                break
+            except Exception as e:
+                print("avatar fetch failed:", url, e)
+        if not raw:
+            return None
+    if raw[:3] == b"\xff\xd8\xff":
+        mime = "image/jpeg"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        mime = "image/webp"
+    elif raw[:6] in (b"GIF87a", b"GIF89a"):
+        mime = "image/gif"
+    else:
+        mime = "image/png"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
 def load_data():
     seed = json.loads((ROOT / "scripts" / "seed.json").read_text())
     token = os.environ.get("PROFILE_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -165,15 +196,9 @@ def load_data():
              "issues": search_count(f"author:{USERNAME}+type:issue", token),
              "repos": user["public_repos"], "followers": user["followers"]}
 
-    avatar = None
-    try:
-        avatar = base64.b64encode(_get(user["avatar_url"] + "&s=200")).decode()
-    except Exception as e:  # avatar is optional
-        print("avatar fetch failed:", e)
-
     return {"name": user["name"] or USERNAME, "location": user["location"] or "",
             "followers": user["followers"], "public_repos": user["public_repos"],
-            "languages": langs, "repos": repos, "contributions": days, "stats": stats}, avatar
+            "languages": langs, "repos": repos, "contributions": days, "stats": stats}, None
 
 
 # --------------------------------------------------------------------------
@@ -213,7 +238,7 @@ def stars(w, h, n, seed):
 
 
 def frame(w, h, body, seed, n_stars=60, title=""):
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{escape(title)}">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{escape(title)}">
 <title>{escape(title)}</title>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{BG1}"/><stop offset="1" stop-color="{BG0}"/></linearGradient>
@@ -260,7 +285,7 @@ def sun_core(cx, cy, r, avatar, initials):
     """The sun: glow, rotating corona and either the avatar or initials."""
     if avatar:
         face = (f'<clipPath id="sunclip"><circle cx="{cx}" cy="{cy}" r="{r}"/></clipPath>'
-                f'<image href="data:image/png;base64,{avatar}" x="{cx - r}" y="{cy - r}" width="{2 * r}" '
+                f'<image href="{avatar}" xlink:href="{avatar}" x="{cx - r}" y="{cy - r}" width="{2 * r}" '
                 f'height="{2 * r}" clip-path="url(#sunclip)" preserveAspectRatio="xMidYMid slice"/>')
     else:
         face = (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="url(#sunfill)"/>'
@@ -473,6 +498,30 @@ def moon_card(repo, idx):
                 + f'<text x="141" y="133" font-family="{MONO}" font-size="12" fill="{TEXT}">{escape(lang)}</text>')
     body.append(f'<rect x="24" y="{H - 6}" width="0" height="2" fill="{col}" rx="1">'
                 f'<animate attributeName="width" from="0" to="{W - 48}" dur="1.4s" begin="{0.2 + idx * 0.1:.1f}s" fill="freeze"/></rect>')
+    # "hover" feel: GitHub strips CSS/JS from READMEs, so the highlight plays on a loop instead
+    t0 = idx * 1.3
+    body.append(f'''<defs>
+  <linearGradient id="shine" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".16"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  <clipPath id="card"><rect width="{W}" height="{H}" rx="14"/></clipPath>
+</defs>
+<g clip-path="url(#card)">
+  <rect x="-160" y="-40" width="120" height="{H + 80}" fill="url(#shine)" transform="skewX(-20)">
+    <animateTransform attributeName="transform" type="translate" additive="sum"
+      values="0 0;{W + 260} 0;{W + 260} 0" keyTimes="0;.28;1" dur="8s" begin="{t0:.1f}s" repeatCount="indefinite"/>
+  </rect>
+</g>
+<rect x="1" y="1" width="{W - 2}" height="{H - 2}" rx="13" fill="none" stroke="{CYAN}" stroke-width="1.8" opacity="0">
+  <animate attributeName="opacity" values="0;.85;.85;0;0" keyTimes="0;.06;.2;.3;1" dur="8s" begin="{t0:.1f}s" repeatCount="indefinite"/>
+</rect>
+<g opacity=".55">
+  <animate attributeName="opacity" values=".55;1;1;.55;.55" keyTimes="0;.06;.2;.3;1" dur="8s" begin="{t0:.1f}s" repeatCount="indefinite"/>
+  <text x="{W - 46}" y="133" text-anchor="end" font-family="{MONO}" font-size="11.5" fill="{CYAN}">open repo</text>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;4 -4;0 0" dur="1.6s" repeatCount="indefinite"/>
+    <path d="M{W - 38} 132 l9 -9 M{W - 36} 123 h7 v7" stroke="{CYAN}" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  </g>
+</g>''')
     return frame(W, H, "".join(body), 100 + idx, 22, repo["name"])
 
 
@@ -671,6 +720,7 @@ def main():
     except Exception as e:  # keep the README working even if the API hiccups
         print("API failed, using seed.json:", e)
         d, avatar = json.loads((ROOT / "scripts" / "seed.json").read_text()), None
+    avatar = get_avatar()
     ASSETS.mkdir(exist_ok=True)
     out = {
         "solar-system.svg": hero(d, avatar),
