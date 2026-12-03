@@ -622,7 +622,7 @@ def orbit_log(d):
 # 7. Mission stats card (replaces the third-party stats card)
 # --------------------------------------------------------------------------
 def stats_card(d):
-    W, H = 450, 195
+    W, H = 495, 195  # same size as the streak card so the pair lines up
     st = d.get("stats") or {}
     days = d.get("contributions") or []
     total = sum(x["contributionCount"] for x in days) if days else None
@@ -649,8 +649,8 @@ def stats_card(d):
                     f'<animateTransform attributeName="transform" type="translate" from="-12 0" to="0 0" begin="{t:.2f}s" dur="0.5s" fill="freeze"/>'
                     f'<svg x="26" y="{y - 12}" width="15" height="15" viewBox="0 0 24 24"><path d="{glyph[g]}" fill="{CYAN}"/></svg>'
                     f'<text x="50" y="{y}" font-family="{SANS}" font-size="13" fill="{MUTED}">{name}</text>'
-                    f'<text x="250" y="{y}" text-anchor="end" font-family="{MONO}" font-size="13.5" font-weight="700" fill="{TEXT}">{fmt(v)}</text></g>')
-    cx, cy, r = 352, 100, 48
+                    f'<text x="275" y="{y}" text-anchor="end" font-family="{MONO}" font-size="13.5" font-weight="700" fill="{TEXT}">{fmt(v)}</text></g>')
+    cx, cy, r = 392, 100, 48
     circ = 2 * math.pi * r
     body.append(
         f'<circle cx="{cx}" cy="{cy}" r="{r + 12}" fill="{GOLD}" opacity=".07">'
@@ -714,6 +714,33 @@ def activity(d):
 
 
 # --------------------------------------------------------------------------
+# 9. Contact header ("transmission")
+# --------------------------------------------------------------------------
+def contact_header(d):
+    W, H = 900, 130
+    body = [label(36, 40, "TRANSMISSION · CONTACT")]
+    body.append(f'<text x="36" y="80" font-family="{SANS}" font-size="26" font-weight="800" fill="{TEXT}">Let\'s connect</text>')
+    body.append(f'<text x="36" y="106" font-family="{SANS}" font-size="13.5" fill="{MUTED}">'
+                f'Reach out about projects, collaborations or just to say hi. The channels are open below.</text>')
+    # satellite dish sending signal arcs
+    sx, sy = W - 120, 72
+    body.append(f'<g transform="translate({sx} {sy})">'
+                f'<path d="M-22 18 A26 26 0 0 1 14 -18 Z" fill="{PANEL}" stroke="{GOLD}" stroke-width="2"/>'
+                f'<line x1="-4" y1="0" x2="8" y2="-12" stroke="{GOLD}" stroke-width="2"/>'
+                f'<circle cx="10" cy="-14" r="3.5" fill="{GOLD}"/>'
+                f'<line x1="-10" y1="10" x2="-18" y2="30" stroke="{MUTED}" stroke-width="2"/>'
+                f'<line x1="-24" y1="30" x2="-10" y2="30" stroke="{MUTED}" stroke-width="2"/></g>')
+    fx, fy = sx + 10, sy - 14  # feed point the signal leaves from
+    for i in range(3):
+        body.append(f'<g transform="translate({fx} {fy})"><g opacity="0">'
+                    f'<animateTransform attributeName="transform" type="scale" values="0.6;3" dur="2.4s" begin="{i * 0.8}s" repeatCount="indefinite"/>'
+                    f'<animate attributeName="opacity" values="0;1;0" dur="2.4s" begin="{i * 0.8}s" repeatCount="indefinite"/>'
+                    f'<path d="M3.5 -8.5 A9 9 0 0 1 8.5 -3.5" fill="none" stroke="{CYAN}" stroke-width="1.6" '
+                    f'stroke-linecap="round" vector-effect="non-scaling-stroke"/></g></g>')
+    return frame(W, H, "".join(body), 71, 45, "Contact")
+
+
+# --------------------------------------------------------------------------
 def main():
     try:
         d, avatar = load_data()
@@ -730,6 +757,7 @@ def main():
         "orbit-log.svg": orbit_log(d),
         "stats.svg": stats_card(d),
         "activity.svg": activity(d),
+        "contact.svg": contact_header(d),
     }
     by_name = {r["name"]: r for r in d["repos"]}
     for i, name in enumerate([m for m in MOONS if m in by_name], 1):
