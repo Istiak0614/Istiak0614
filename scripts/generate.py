@@ -74,82 +74,152 @@ ICONS = json.loads((ROOT / "scripts" / "icons.json").read_text())
 # --------------------------------------------------------------------------
 # Data
 # --------------------------------------------------------------------------
-def _get(url, token=None, data=None, accept="application/vnd.github+json"):
-    headers = {"Accept": accept, "User-Agent": "profile-solar-system"}
+LOG = []
+
+
+def log(msg):
+    """Print and remember a line for assets/sync-log.txt (never contains tokens)."""
+    print(msg)
+    LOG.append(msg)
+
+
+BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0 Safari/537.36")
+
+
+def _get(url, token=None, data=None, accept="application/vnd.github+json", ua="profile-solar-system", extra=None):
+    headers = {"Accept": accept, "User-Agent": ua}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if extra:
+        headers.update(extra)
     req = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read()
 
 
-def fetch_contributions(token):
-    """Daily contribution counts for the last year: GraphQL first, then the public calendar page."""
+def _err(e):
+    """Short error text, including the API's message when there is one."""
+    body = ""
+    if hasattr(e, "read"):
+        try:
+            body = e.read().decode(errors="replace")[:160].replace("\n", " ")
+        except Exception:
+            pass
+    return f"{type(e).__name__}: {e} {body}".strip()
+
+
+def api_json(path, token, what):
+    """GitHub REST call: with the token first, then anonymously (public data needs no token)."""
+    url = path if path.startswith("http") else f"https://api.github.com{path}"
+    for tok, how in ((token, "token"), (None, "anonymous")):
+        if how == "token" and not tok:
+            continue
+        try:
+            out = json.loads(_get(url, tok))
+            log(f"ok    {what} ({how})")
+            return out
+        except Exception as e:
+            log(f"fail  {what} ({how}): {_err(e)}")
+    return None
+
+
+def contributions_graphql(token):
+    if not token:
+        raise RuntimeError("no token")
     q = """query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{
           totalContributions weeks{contributionDays{date contributionCount}}}}}}"""
-    try:
-        gql = json.loads(_get("https://api.github.com/graphql", token,
-                              json.dumps({"query": q, "variables": {"u": USERNAME}}).encode()))
-        if gql.get("errors"):
-            raise RuntimeError(gql["errors"])
-        days = [d for w in gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-                for d in w["contributionDays"]]
-        print(f"contributions: {len(days)} days via GraphQL")
-        return days
-    except Exception as e:
-        print("GraphQL contributions failed, trying the public calendar page:", e)
-    try:
-        html = _get(f"https://github.com/users/{USERNAME}/contributions", accept="text/html").decode()
-        tips = {}
-        for m in re.finditer(r'<tool-tip[^>]*\bfor="([^"]+)"[^>]*>([^<]*)</tool-tip>', html):
-            n = re.match(r"\s*(\d+)", m.group(2))
-            tips[m.group(1)] = int(n.group(1)) if n else 0
-        days = []
-        for m in re.finditer(r"<td\b[^>]*>", html):
-            tag = m.group(0)
-            date = re.search(r'data-date="(\d{4}-\d\d-\d\d)"', tag)
-            if not date:
-                continue
-            cid = re.search(r'\bid="([^"]+)"', tag)
-            lvl = re.search(r'data-level="(\d)"', tag)
-            count = tips.get(cid.group(1)) if cid else None
-            if count is None:
-                count = int(lvl.group(1)) if lvl else 0
-            days.append({"date": date.group(1), "contributionCount": count})
-        days.sort(key=lambda x: x["date"])
-        print(f"contributions: {len(days)} days via calendar page")
-        return days or None
-    except Exception as e:
-        print("calendar page failed:", e)
-        return None
+    gql = json.loads(_get("https://api.github.com/graphql", token,
+                          json.dumps({"query": q, "variables": {"u": USERNAME}}).encode()))
+    if gql.get("errors"):
+        raise RuntimeError(str(gql["errors"])[:200])
+    return [d for w in gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+            for d in w["contributionDays"]]
 
 
-def search_count(q, token):
-    try:
-        return json.loads(_get(f"https://api.github.com/search/issues?q={q}&per_page=1", token))["total_count"]
-    except Exception as e:
-        print("search failed:", q, e)
-        return None
+def contributions_calendar_page(_token):
+    html = _get(f"https://github.com/users/{USERNAME}/contributions", accept="text/html", ua=BROWSER_UA,
+                extra={"X-Requested-With": "XMLHttpRequest"}).decode(errors="replace")
+    tips = {}
+    for m in re.finditer(r'<tool-tip[^>]*\bfor="([^"]+)"[^>]*>([^<]*)</tool-tip>', html):
+        n = re.match(r"\s*(\d+)", m.group(2))
+        tips[m.group(1)] = int(n.group(1)) if n else 0
+    days = []
+    for m in re.finditer(r"<td\b[^>]*>", html):
+        tag = m.group(0)
+        date = re.search(r'data-date="(\d{4}-\d\d-\d\d)"', tag)
+        if not date:
+            continue
+        cid = re.search(r'\bid="([^"]+)"', tag)
+        lvl = re.search(r'data-level="(\d)"', tag)
+        count = tips.get(cid.group(1)) if cid else None
+        if count is None:
+            count = int(lvl.group(1)) if lvl else 0
+        days.append({"date": date.group(1), "contributionCount": count})
+    if not days:
+        raise RuntimeError(f"no calendar cells found in {len(html)} bytes of HTML")
+    return sorted(days, key=lambda x: x["date"])
+
+
+def contributions_events(token):
+    """Last resort: rebuild ~90 days from public events (pushes, PRs, issues, new repos)."""
+    per_day = {}
+    for page in (1, 2, 3):
+        events = api_json(f"/users/{USERNAME}/events/public?per_page=100&page={page}", token, f"events page {page}")
+        if not events:
+            break
+        for ev in events:
+            day = ev["created_at"][:10]
+            n = 0
+            if ev["type"] == "PushEvent":
+                n = ev["payload"].get("distinct_size") or ev["payload"].get("size") or 1
+            elif ev["type"] in ("PullRequestEvent", "IssuesEvent") and ev["payload"].get("action") == "opened":
+                n = 1
+            elif ev["type"] == "CreateEvent" and ev["payload"].get("ref_type") == "repository":
+                n = 1
+            per_day[day] = per_day.get(day, 0) + n
+    if not per_day:
+        raise RuntimeError("no public events")
+    today = dt.date.today()
+    return [{"date": str(today - dt.timedelta(days=i)), "contributionCount": per_day.get(str(today - dt.timedelta(days=i)), 0)}
+            for i in range(364, -1, -1)]
+
+
+def fetch_contributions(token):
+    for name, fn in (("GraphQL", contributions_graphql), ("calendar page", contributions_calendar_page),
+                     ("public events", contributions_events)):
+        try:
+            days = fn(token)
+            log(f"ok    contributions via {name}: {len(days)} days, {sum(x['contributionCount'] for x in days)} total")
+            return days
+        except Exception as e:
+            log(f"fail  contributions via {name}: {_err(e)}")
+    return None
+
+
+def search_count(kind, q, token):
+    out = api_json(f"/search/{kind}?q={q}&per_page=1", token, f"search {kind} {q}")
+    return out["total_count"] if out and "total_count" in out else None
 
 
 def get_avatar():
     """Profile photo as a data URI. A file at assets/avatar.(png|jpg|jpeg|webp) wins over GitHub's avatar."""
+    raw = None
     for ext in ("png", "jpg", "jpeg", "webp"):
         f = ASSETS / f"avatar.{ext}"
         if f.exists():
             raw = f.read_bytes()
-            print("avatar: using", f.name)
+            log(f"ok    avatar from assets/{f.name}")
             break
     else:
-        raw = None
         for url in (f"https://avatars.githubusercontent.com/{USERNAME}?s=200",
                     f"https://github.com/{USERNAME}.png?size=200"):
             try:
-                raw = _get(url, accept="image/*")
-                print("avatar: fetched", url, len(raw), "bytes")
+                raw = _get(url, accept="image/*", ua=BROWSER_UA)
+                log(f"ok    avatar {url} ({len(raw)} bytes)")
                 break
             except Exception as e:
-                print("avatar fetch failed:", url, e)
+                log(f"fail  avatar {url}: {_err(e)}")
         if not raw:
             return None
     if raw[:3] == b"\xff\xd8\xff":
@@ -164,41 +234,41 @@ def get_avatar():
 
 
 def load_data():
-    seed = json.loads((ROOT / "scripts" / "seed.json").read_text())
-    token = os.environ.get("PROFILE_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        print("No GITHUB_TOKEN, using seed.json")
-        return seed, None
-    api = "https://api.github.com"
-    user = json.loads(_get(f"{api}/users/{USERNAME}", token))
-    raw = json.loads(_get(f"{api}/users/{USERNAME}/repos?per_page=100&sort=pushed", token))
-    repos, lang_bytes = [], {}
-    for r in raw:
-        if r["fork"]:
-            continue
-        repos.append({"name": r["name"], "description": r["description"] or "", "language": r["language"],
-                      "stars": r["stargazers_count"], "forks": r["forks_count"], "pushed_at": r["pushed_at"]})
-        if r["name"] == USERNAME:
-            continue
-        for lang, n in json.loads(_get(r["languages_url"], token)).items():
-            lang_bytes[lang] = lang_bytes.get(lang, 0) + n
-    total = sum(lang_bytes.values()) or 1
-    langs = {k: round(v * 100 / total, 1) for k, v in sorted(lang_bytes.items(), key=lambda x: -x[1])}
+    """Each source is fetched on its own, so one failure never wipes out the rest."""
+    d = json.loads((ROOT / "scripts" / "seed.json").read_text())
+    token = os.environ.get("PROFILE_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
+    log(f"token: {'PROFILE_TOKEN' if os.environ.get('PROFILE_TOKEN') else 'GITHUB_TOKEN' if token else 'none'}")
 
-    days = fetch_contributions(token)
-    commits = None
-    try:
-        commits = json.loads(_get(f"{api}/search/commits?q=author:{USERNAME}&per_page=1", token))["total_count"]
-    except Exception as e:
-        print("commit search failed:", e)
-    stats = {"stars": sum(r["stars"] for r in repos), "commits": commits,
-             "prs": search_count(f"author:{USERNAME}+type:pr", token),
-             "issues": search_count(f"author:{USERNAME}+type:issue", token),
-             "repos": user["public_repos"], "followers": user["followers"]}
+    user = api_json(f"/users/{USERNAME}", token, "user profile")
+    if user:
+        d.update(name=user.get("name") or d["name"], location=user.get("location") or d["location"],
+                 followers=user["followers"], public_repos=user["public_repos"])
 
-    return {"name": user["name"] or USERNAME, "location": user["location"] or "",
-            "followers": user["followers"], "public_repos": user["public_repos"],
-            "languages": langs, "repos": repos, "contributions": days, "stats": stats}, None
+    raw = api_json(f"/users/{USERNAME}/repos?per_page=100&sort=pushed", token, "repo list")
+    if raw:
+        repos, lang_bytes = [], {}
+        for r in raw:
+            if r["fork"]:
+                continue
+            repos.append({"name": r["name"], "description": r["description"] or "", "language": r["language"],
+                          "stars": r["stargazers_count"], "forks": r["forks_count"], "pushed_at": r["pushed_at"]})
+            if r["name"] == USERNAME:
+                continue
+            langs = api_json(r["languages_url"], token, f"languages {r['name']}") or {}
+            for lang, n in langs.items():
+                lang_bytes[lang] = lang_bytes.get(lang, 0) + n
+        d["repos"] = repos
+        if lang_bytes:
+            total = sum(lang_bytes.values())
+            d["languages"] = {k: round(v * 100 / total, 1) for k, v in sorted(lang_bytes.items(), key=lambda x: -x[1])}
+
+    d["contributions"] = fetch_contributions(token)
+    d["stats"] = {"stars": sum(r["stars"] for r in d["repos"]),
+                  "commits": search_count("commits", f"author:{USERNAME}", token),
+                  "prs": search_count("issues", f"author:{USERNAME}+type:pr", token),
+                  "issues": search_count("issues", f"author:{USERNAME}+type:issue", token),
+                  "repos": d["public_repos"], "followers": d["followers"]}
+    return d, None
 
 
 # --------------------------------------------------------------------------
@@ -744,8 +814,8 @@ def contact_header(d):
 def main():
     try:
         d, avatar = load_data()
-    except Exception as e:  # keep the README working even if the API hiccups
-        print("API failed, using seed.json:", e)
+    except Exception as e:  # last-resort safety net: the README must never break
+        log(f"fail  load_data crashed, using seed.json: {_err(e)}")
         d, avatar = json.loads((ROOT / "scripts" / "seed.json").read_text()), None
     avatar = get_avatar()
     ASSETS.mkdir(exist_ok=True)
@@ -765,6 +835,8 @@ def main():
     for name, svg in out.items():
         (ASSETS / name).write_text(svg, encoding="utf-8")
         print("wrote", name)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    (ASSETS / "sync-log.txt").write_text(f"Profile sync {stamp}\n\n" + "\n".join(LOG) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
